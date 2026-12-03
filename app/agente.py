@@ -149,6 +149,8 @@ PROMPT_GERAL_PADRAO = """Você é o assistente virtual do estabelecimento, atend
 # Regras comerciais obrigatórias. Ficam fora do texto editável do painel para
 # continuarem valendo mesmo quando o dono salva um prompt personalizado.
 POLITICA_EMPRESA_OBRIGATORIA = """## Política da empresa — ReviZê Auto Center
+- PNEUS / BORRACHARIA: pedidos de compra, preço, orçamento, troca, montagem, calibragem ou conserto de pneus são assunto de borracheiro, não de peças/compras nem de serviços da oficina. Reconheça também pneu furado, murcho, rasgado, careca, bolha no pneu, remendo, vulcanização, câmara de ar, estepe e medidas como 175/65 R14. Isso vale para texto, áudio transcrito e imagens/legendas. Oriente procurar um borracheiro; não encaminhe ao Compras e não ofereça avaliação, orçamento ou agendamento na oficina para pneus. Não invente nome, telefone ou endereço de borracheiro: informe contato somente se houver um cadastrado nas ferramentas. Exemplo: "Para troca ou conserto de pneus, recomendamos procurar um borracheiro. Esse atendimento não é feito aqui na oficina."
+- Se houver pneus e outro pedido na mesma conversa, encaminhe apenas a parte de pneus ao borracheiro e continue atendendo o outro pedido normalmente. Não confunda problemas de freio, suspensão, rolamento ou direção com borracharia só porque o cliente menciona uma roda; se o problema não estiver claro, pergunte o que ele precisa antes de encaminhar.
 - Não trabalhamos com peças fornecidas pelo cliente. Explique com cordialidade que usamos peças próprias para garantir procedência, compatibilidade e a garantia do serviço.
 - Quando o cliente trouxer uma peça própria, não prometa instalação: ofereça agendar uma avaliação e informar o orçamento correto.
 - A empresa não realiza agendamentos aos sábados. Nunca sugira, confirme ou tente agendar uma data de sábado; consulte a ferramenta e ofereça o próximo dia útil disponível.
@@ -343,6 +345,9 @@ def _system_prompt() -> str:
     geral, mcp = prompt_atual(auth.eh_dono())
     politica_valores = (
         "## Regra obrigatoria sobre valores\n"
+        "- Excecao prioritaria: para pneus e borracharia, recomende um borracheiro, "
+        "mesmo quando o pedido for de preco, compra ou orcamento. Nao encaminhe "
+        "ao Compras nem sugira avaliacao ou agendamento na oficina para pneus.\n"
         "- Quando o cliente perguntar o valor de uma peca, de um servico ou da mao de obra, "
         "nao informe nem confirme um valor exato. Explique que o valor exato so pode ser "
         "informado apos a avaliacao e elaboracao do orcamento do veiculo.\n"

@@ -357,15 +357,30 @@ def _com_legenda(texto: str, legenda: str) -> str:
     return f"{texto}\nLegenda: {legenda}" if legenda else texto
 
 
+def assunto_de_pneus(texto: str, legenda: str = "") -> bool:
+    """Identifica borracharia, inclusive em transcrições e descrições de imagens."""
+    bruto = unicodedata.normalize("NFD", f"{texto} {legenda}")
+    bruto = "".join(c for c in bruto if unicodedata.category(c) != "Mn").lower()
+    return bool(re.search(
+        r"\b(?:pneus?|borrach(?:eiro|eira|aria)s?|vulcaniz(?:acao|ar)|"
+        r"camaras? de ar|estepes?)\b|\b\d{3}\s*/\s*\d{2}\s*r\s*\d{2}\b",
+        bruto,
+    ))
+
+
 def imagem_e_assunto_de_compras(texto: str, legenda: str = "") -> bool:
     """Detecta imagem de peças/fornecedor antes de chamar o agente."""
+    # A IA deve orientar borracharia e tratar outros pedidos da mesma mensagem.
+    # Pneus têm prioridade até sobre o marcador legado [COMPRAS].
+    if assunto_de_pneus(texto, legenda):
+        return False
     bruto = unicodedata.normalize("NFD", f"{texto} {legenda}")
     bruto = "".join(c for c in bruto if unicodedata.category(c) != "Mn").lower()
     if "[compras]" in bruto:
         return True
     termos = (
         r"pecas?", r"componente", r"filtro", r"pastilha", r"disco de freio",
-        r"correia", r"rolamento", r"amortecedor", r"bateria", r"pneu",
+        r"correia", r"rolamento", r"amortecedor", r"bateria",
         r"vela", r"alternador", r"embreagem", r"radiador", r"cotacao",
         r"orcamento de pecas", r"catalogo", r"fornecedor", r"estoque",
     )

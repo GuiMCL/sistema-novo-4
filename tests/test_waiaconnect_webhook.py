@@ -392,6 +392,33 @@ def test_imagem_de_pecas_e_identificada_como_compras(ia_falsa):
     ) is False
 
 
+@pytest.mark.parametrize("descricao,legenda", [
+    ("[COMPRAS] pneu furado com um parafuso", "vocês consertam?"),
+    ("[COMPRAS] catálogo de pneus", "quanto custa o par?"),
+    ("[COMPRAS] componente automotivo", "troca de pneu"),
+    ("[BORRACHARIA] cotação 175/65 R14", ""),
+    ("câmara de ar rasgada", ""),
+    ("[COMPRAS] pneus e pastilhas de freio", "quero os dois"),
+])
+def test_foto_de_pneus_chega_ao_agente_sem_encaminhar_compras(
+    ia_falsa, monkeypatch, descricao, legenda
+):
+    from app import ia
+
+    async def descrever(*args):
+        return descricao
+
+    monkeypatch.setattr(ia, "descrever_imagem", descrever)
+    resultado = _processa(envelope_midia(
+        "image", {"id": "media_pneu", "caption": legenda}
+    ))
+
+    assert resultado["rotear_compras"] is False
+    assert descricao in resultado["texto"]
+    if legenda:
+        assert legenda in resultado["texto"]
+
+
 def test_midia_abre_janela_de_24h(ia_falsa):
     body = envelope_midia("audio", {"id": "media_a3"})
     _processa(body)

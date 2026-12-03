@@ -187,7 +187,11 @@ async def descrever_imagem(imagem_b64: str, mimetype: str = "image/jpeg", legend
     """Descreve/transcreve uma imagem via chat completions com visão."""
     p = _config("imagem")
     instrucao = (
-        "Na PRIMEIRA linha responda exatamente com [COMPRAS] se a imagem "
+        "Na PRIMEIRA linha responda [BORRACHARIA] se o assunto principal da imagem "
+        "ou da legenda for pneus, estepe, câmara de ar, troca ou conserto de pneus, "
+        "inclusive anúncios, preços e medidas de pneus. Nesse caso não use [COMPRAS]. "
+        "Pneus apenas ao fundo de uma foto do carro não definem o assunto. "
+        "Para os demais assuntos, responda exatamente com [COMPRAS] se a imagem "
         "mostrar peças automotivas, componentes, catálogo, lista de produtos "
         "ou cotação de fornecedor; caso contrário responda [OUTRA]. "
         "Na linha seguinte, descreva o conteúdo de forma objetiva, "
