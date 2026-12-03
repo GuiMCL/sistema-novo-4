@@ -527,7 +527,8 @@ def confirmar_agendamento(
     """Confirma um agendamento (status → "confirmado").
 
     Use quando o cliente responde SIM a um lembrete de confirmação ("sim",
-    "confirmo", "ok", "fechou") OU pede explicitamente para confirmar. Só o
+    "confirmo", "ok", "fechou"). Antes do lembrete, apenas reserve com agendar;
+    não confirme a presença durante a criação da reserva. Só o
     próprio cliente (ou o dono) confirma. Isso NUNCA é um novo atendimento.
     """
     if not auth.pode_mexer_no_agendamento(telefone_solicitante, agendamento_id):
@@ -536,7 +537,19 @@ def confirmar_agendamento(
     if not ag or ag.status not in db.STATUS_VIGENTES:
         return {"erro": "Agendamento não encontrado ou não está mais ativo."}
     if ag.status == "confirmado":
+        if ag.aguardando_confirmacao:
+            if not db.confirmar_agendamento(agendamento_id):
+                return {"erro": "Não foi possível confirmar o agendamento."}
+            ag = db.get_agendamento(agendamento_id)
         return {"ok": True, "ja_confirmado": True, "agendamento": db.como_dict(ag)}
+    if not auth.eh_dono(telefone_solicitante) and not (
+        ag.aguardando_confirmacao or ag.lembretes_enviados > 0
+    ):
+        return {"erro": (
+            "O agendamento já está reservado. A confirmação de presença só deve "
+            "ser registrada após o envio do lembrete do dia anterior. "
+            "Não chame confirmar_agendamento ao criar a reserva."
+        )}
     if not db.confirmar_agendamento(agendamento_id):
         return {"erro": "Não foi possível confirmar o agendamento."}
     atualizado = db.get_agendamento(agendamento_id)

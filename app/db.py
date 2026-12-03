@@ -1367,7 +1367,7 @@ def atualizar_dados_veiculo(
 def confirmar_agendamento(agendamento_id: int) -> bool:
     with _lock, _session() as s:
         a = s.get(Agendamento, agendamento_id)
-        if not a or a.status != "ativo":
+        if not a or a.status not in STATUS_VIGENTES:
             return False
         a.status = "confirmado"
         a.confirmado_em = datetime.now().isoformat(timespec="seconds")
@@ -1588,10 +1588,13 @@ def update_lembrete_config(**campos) -> LembreteConfig:
 
 
 def agendamentos_precisando_lembrete(agora: str, horas_antes: int, stage: int = 0) -> list[Agendamento]:
-    """Agendamentos ativos que precisam de lembrete no stage especificado.
+    """Agendamentos vigentes que precisam de lembrete no stage especificado.
 
     stage=0: primeiro aviso (lembretes_enviados == 0)
     stage=1: segundo aviso (lembretes_enviados == 1)
+
+    Uma confirmação antecipada não substitui o lembrete do dia anterior.
+    Inclua os já confirmados que ainda não receberam o aviso.
 
     O lembrete de confirmação é uma regra de calendário: deve ser enviado no
     dia anterior ao atendimento. `horas_antes` permanece na assinatura por
@@ -1607,7 +1610,7 @@ def agendamentos_precisando_lembrete(agora: str, horas_antes: int, stage: int = 
             s.exec(
                 select(Agendamento)
                 .where(
-                    Agendamento.status == "ativo",
+                    Agendamento.status.in_(STATUS_VIGENTES),
                     Agendamento.inicio >= inicio_amanha,
                     Agendamento.inicio <= inicio_depois_de_amanha,
                     Agendamento.lembretes_enviados == stage,
@@ -1629,7 +1632,7 @@ def reservar_lembrete(agendamento_id: int, stage: int, agora: str) -> bool:
                SET lembrete_em_processamento = 1,
                    lembrete_processamento_em = ?
              WHERE id = ?
-               AND status = 'ativo'
+               AND status IN ('ativo', 'confirmado')
                AND lembretes_enviados = ?
                AND (lembrete_em_processamento = 0 OR lembrete_processamento_em < ?)
             """,

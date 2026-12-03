@@ -936,7 +936,7 @@ def agenda_slots(data: str, servico_id: int | None = None, _: str = Depends(aute
     passo = timedelta(minutes=passo_min)
     slots: list[dict] = []
     for janela in intervalos:
-        atual = datetime.fromisoformat(f"{data}T{janela.inicio}")
+        atual = datetime.fromisomat(f"{data}T{janela.inicio}")
         limite = datetime.fromisoformat(f"{data}T{janela.fim}")
         while atual + passo <= limite:
             ini = atual.isoformat(timespec="minutes")

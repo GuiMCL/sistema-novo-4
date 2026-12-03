@@ -42,7 +42,7 @@ def test_erro_de_status_nao_mata_o_resto_das_bolhas(monkeypatch):
     """O bug: HTTPStatusError (não ValueError) escapava do except."""
     enviados = []
 
-    async def fake(numero, texto, template_fallback=None, language="pt_BR", connection_id=None):
+    async def fake(numero, texto, template_fallback=None, language="pt_BR", connection_id=None, components=None):
         enviados.append(texto)
         if len(enviados) == 1:
             raise _http_erro()

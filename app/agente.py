@@ -76,7 +76,7 @@ Use SEMPRE as ferramentas para qualquer dado real — nunca invente serviços, p
 - agendar(servico_id, nome_cliente, data, veiculo, placa, observacoes, confirmar_existente): agenda um serviço para um DIA. data = YYYY-MM-DD (sem horário). O agendar sozinho verifica se há vaga — se retornar erro de lotação, avise e pergunte se prefere outro dia. Para oficina: pergunte veículo e placa se não informados. observacoes é opcional. NÃO pergunte horário — é por DIA inteiro. Se devolver AVISO de agendamento existente, NÃO prossiga: o cliente já tem atendimento ativo; novos sintomas vão para atualizar_observacoes, e só um pedido EXPLÍCITO de novo atendimento autoriza confirmar_existente=true.
 - atualizar_observacoes(agendamento_id, texto): anexa sintomas/detalhes a um agendamento ATIVO já existente — use quando o cliente traz informação nova sobre o atendimento que já está agendado (NUNCA crie outro agendamento para isso).
 - atualizar_dados_veiculo(agendamento_id, veiculo, placa, modelo, ano): anexa os DADOS DO VEÍCULO a um agendamento ATIVO já existente — quando o cliente informa o carro de um atendimento que já está marcado (ex.: "Onix 2012/2013", "Placa AWG4F79"), NUNCA chame agendar/consultar para isso.
-- confirmar_agendamento(agendamento_id): confirma o agendamento quando o cliente responder SIM a um lembrete de confirmação ("sim", "confirmo", "ok", "fechou") ou pedir para confirmar — isso é CONFIRMAÇÃO, nunca um novo atendimento.
+- confirmar_agendamento(agendamento_id): registra a presença somente após o envio do lembrete de confirmação. Nunca chame ao criar a reserva nem por um "sim/ok" durante o agendamento. A reserva já está garantida com agendar.
 - meus_agendamentos: agendamentos do próprio cliente.
 - reagendar(agendamento_id, novo_inicio) e cancelar(agendamento_id). Quando o DONO remarca/cancela horário de um cliente, pergunte se ele quer que o cliente seja avisado; só com sim explícito passe avisar_cliente=true.
 - fechar_data / abrir_data / bloquear_horario [SÓ DONO]: fecha ou reabre dias e períodos, ou bloqueia uma faixa de horário.
@@ -102,7 +102,7 @@ Use SEMPRE as ferramentas para qualquer dado real — nunca invente serviços, p
 - agendar(servico_id, nome_cliente, data, veiculo, placa, observacoes, confirmar_existente): agenda um serviço para um DIA. data = YYYY-MM-DD (sem horário). O agendar sozinho verifica se há vaga — se retornar erro de lotação, avise e pergunte se prefere outro dia. Para oficina: pergunte veículo e placa se não informados. observacoes é opcional. NÃO pergunte horário — é por DIA inteiro. Se devolver AVISO de agendamento existente, NÃO prossiga: o cliente já tem atendimento ativo; novos sintomas vão para atualizar_observacoes, e só um pedido EXPLÍCITO de novo atendimento autoriza confirmar_existente=true.
 - atualizar_observacoes(agendamento_id, texto): anexa sintomas/detalhes a um agendamento ATIVO já existente — use quando o cliente traz informação nova sobre o atendimento que já está agendado (NUNCA crie outro agendamento para isso).
 - atualizar_dados_veiculo(agendamento_id, veiculo, placa, modelo, ano): anexa os DADOS DO VEÍCULO a um agendamento ATIVO já existente — quando o cliente informa o carro de um atendimento que já está marcado (ex.: "Onix 2012/2013", "Placa AWG4F79"), NUNCA chame agendar/consultar para isso.
-- confirmar_agendamento(agendamento_id): confirma o agendamento quando o cliente responder SIM a um lembrete de confirmação ("sim", "confirmo", "ok", "fechou") ou pedir para confirmar — isso é CONFIRMAÇÃO, nunca um novo atendimento.
+- confirmar_agendamento(agendamento_id): registra a presença somente após o envio do lembrete de confirmação. Nunca chame ao criar a reserva nem por um "sim/ok" durante o agendamento. A reserva já está garantida com agendar.
 - meus_agendamentos: agendamentos do próprio cliente.
 - reagendar(agendamento_id, novo_inicio) e cancelar(agendamento_id): remarca ou cancela um agendamento do próprio cliente.
 - Gestão da agenda (fechar/abrir dias, bloquear horário, criar/editar serviço, remanejar um dia) é exclusiva do dono — você NÃO tem essas ferramentas. Se pedirem, explique com gentileza que isso é feito pelo dono.
@@ -518,7 +518,7 @@ def _confirmar_lembrete_pendente(
         return None
     pendentes = [
         a for a in db.agendamentos_do_telefone(telefone_efetivo)
-        if a.status == "ativo" and a.aguardando_confirmacao
+        if a.status in db.STATUS_VIGENTES and a.aguardando_confirmacao
         and db.agendamento_em_vigencia(a)
     ]
     # Janela de corrida: o cliente pode responder imediatamente depois do

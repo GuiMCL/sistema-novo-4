@@ -24,6 +24,8 @@ def _agendar(cliente):
 
 def test_confirmar_agendamento_do_proprio_cliente(seg_manha, cliente):
     ag = _agendar(cliente)
+    assert db.reservar_lembrete(ag["id"], 0, "2026-08-17T09:00:00")
+    assert db.concluir_lembrete(ag["id"], 0, "2026-08-17T09:00:00")
     r = tools.confirmar_agendamento(ag["id"])
     assert r.get("ok") is True
     assert db.get_agendamento(ag["id"]).status == "confirmado"
@@ -31,6 +33,66 @@ def test_confirmar_agendamento_do_proprio_cliente(seg_manha, cliente):
     # confirmar de novo → já confirmado (sem erro)
     r2 = tools.confirmar_agendamento(ag["id"])
     assert r2.get("ja_confirmado") is True
+
+
+def test_ia_nao_confirma_reserva_antes_do_lembrete(seg_manha, cliente):
+    ag = _agendar(cliente)
+
+    assert ag["status"] == "ativo"
+    assert agente._confirmar_lembrete_pendente("Sim, confirmo!") is None
+    resultado = tools.confirmar_agendamento(ag["id"])
+
+    assert "erro" in resultado
+    registro = db.get_agendamento(ag["id"])
+    assert registro.status == "ativo"
+    assert registro.confirmado_em == ""
+    assert registro.lembretes_enviados == 0
+    assert registro.aguardando_confirmacao == 0
+    assert registro in db.agendamentos_precisando_lembrete(
+        "2026-08-17T09:00", 24
+    )
+
+
+@pytest.mark.parametrize("status", ["ativo", "confirmado"])
+def test_lembrete_envia_e_confirma_mesmo_com_confirmacao_antecipada(
+    monkeypatch, cliente, status
+):
+    import asyncio
+    from app import tarefas
+
+    ag = db.criar_agendamento(
+        nome_cliente="Adrieli", telefone_cliente=cliente,
+        inicio="2099-08-18T08:00", fim="2099-08-18T17:00",
+    )
+    if status == "confirmado":
+        assert db.confirmar_agendamento(ag.id)
+
+    envios = []
+
+    async def completar(*args, **kwargs):
+        return "Confirma sua presença amanhã?"
+
+    async def enviar(*args, **kwargs):
+        envios.append(args)
+        return True
+
+    monkeypatch.setattr(tarefas.ia, "completar", completar)
+    monkeypatch.setattr(tarefas.whatsapp, "enviar_bolhas", enviar)
+    monkeypatch.setattr(tarefas.agente, "registrar_na_memoria", lambda *args: None)
+    agora = datetime(2099, 8, 17, 8, 0)
+    selecionados = db.agendamentos_precisando_lembrete(agora.isoformat(), 24)
+    assert [a.id for a in selecionados] == [ag.id]
+
+    asyncio.run(tarefas._enviar_lembrete(selecionados[0], 0, agora))
+
+    assert len(envios) == 1
+    assert db.get_agendamento(ag.id).lembretes_enviados == 1
+    assert db.get_agendamento(ag.id).aguardando_confirmacao == 1
+    assert agente._confirmar_lembrete_pendente("Sim, confirmo!") is not None
+    assert db.get_agendamento(ag.id).status == "confirmado"
+    assert db.get_agendamento(ag.id).aguardando_confirmacao == 0
+    assert db.agendamentos_precisando_lembrete(agora.isoformat(), 24) == []
+    assert not db.reservar_lembrete(ag.id, 0, agora.isoformat())
 
 
 def test_confirmar_agendamento_negado_para_estranho(seg_manha, cliente):
