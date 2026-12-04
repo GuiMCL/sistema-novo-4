@@ -365,6 +365,8 @@ def init_db() -> None:
     destinos_padrao = (
         ("financeiro", "5544888574708", "Revize Financeiro"),
         ("patio_oficina", "5544888335636", "Revize Pátio Oficina"),
+        ("borracharia", "5544988327434", "Borracharia"),
+        ("borracharia_2", "5544988080506", "Borracharia — segundo contato"),
     )
     with _session() as s:
         destinos = {d.nome for d in s.exec(select(TransferenciaDestino)).all()}

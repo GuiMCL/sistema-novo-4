@@ -22,6 +22,8 @@ def test_destinos_oficiais_exibem_apenas_contatos_cadastrados():
     assert destinos["financeiro"]["telefone"] == "5544888574708"
     assert destinos["patio_oficina"]["telefone"] == "5544888335636"
     assert destinos["financeiro"]["mensagem"] == "Contato: 5544888574708"
+    assert destinos["borracharia"]["telefone"] == "5544988327434"
+    assert destinos["borracharia_2"]["telefone"] == "5544988080506"
 
 
 def test_contato_financeiro_apenas_informa_o_numero(cliente):

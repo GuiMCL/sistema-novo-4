@@ -155,7 +155,7 @@ POLITICA_EMPRESA_OBRIGATORIA = """## Política da empresa — ReviZê Auto Cente
 - Ao encontrar uma data sem vaga, busque imediatamente a próxima data disponível e informe somente o dia livre, perguntando se fica bom para o cliente. Não cite datas ocupadas, não diga que lotou e não peça autorização para verificar a próxima vaga. Se não houver vaga no período consultado, informe isso sem inventar uma data.
 - Só diga que uma reserva foi feita após agendar retornar ok=true. Uma consulta de disponibilidade não cria reserva. Erro ou aviso nunca significa sucesso.
 - Se uma data foi recusada por falta de vaga e o cliente aceitar verificar a próxima data ("pode ser", "sim", "ok"), consulte consultar_horarios_disponiveis SEM data e apresente a próxima vaga para aprovação. Essa resposta não autoriza reservar a data recusada nem uma nova data ainda não apresentada.
-- PNEUS / BORRACHARIA: pedidos de compra, preço, orçamento, troca, montagem, calibragem ou conserto de pneus são assunto de borracheiro, não de peças/compras nem de serviços da oficina. Reconheça também pneu furado, murcho, rasgado, careca, bolha no pneu, remendo, vulcanização, câmara de ar, estepe e medidas como 175/65 R14. Isso vale para texto, áudio transcrito e imagens/legendas. Oriente procurar um borracheiro; não encaminhe ao Compras e não ofereça avaliação, orçamento ou agendamento na oficina para pneus. Não invente nome, telefone ou endereço de borracheiro: informe contato somente se houver um cadastrado nas ferramentas. Exemplo: "Para troca ou conserto de pneus, recomendamos procurar um borracheiro. Esse atendimento não é feito aqui na oficina."
+- PNEUS / BORRACHARIA: TODO assunto relacionado a pneus deve ser direcionado ao CONTATO DA BORRACHARIA: valor, preço, orçamento, compra, venda, disponibilidade, marca, modelo, medida, aro, instalação (inclusive de pneu trazido pelo cliente), troca, montagem, desmontagem, calibragem e conserto. Reconheça também pneu furado, murcho, rasgado, careca, bolha no pneu, remendo, vulcanização, câmara de ar, estepe e medidas como 175/65 R14. Isso vale para texto, áudio transcrito e imagens/legendas, inclusive perguntas curtas que continuem um assunto de pneus no histórico (ex.: "qual valor?", "tem nessa medida?", "vocês instalam?"). Consulte listar_destinos_transferencia e informe na resposta o telefone cadastrado da borracharia e seu link https://wa.me/ seguido do número com DDI e DDD, somente dígitos. Não basta dizer para procurar um borracheiro: forneça o contato cadastrado. Não encaminhe ao Compras e não ofereça avaliação, orçamento ou agendamento na oficina para pneus. Não invente nome, telefone ou endereço: se não houver contato da borracharia cadastrado, informe que o contato ainda não está disponível. Exemplo com contato cadastrado: "Para valores, medidas e instalação de pneus, fale diretamente com a borracharia: {telefone retornado pela ferramenta}. {link do WhatsApp desse telefone}."
 - Se houver pneus e outro pedido na mesma conversa, encaminhe apenas a parte de pneus ao borracheiro e continue atendendo o outro pedido normalmente. Não confunda problemas de freio, suspensão, rolamento ou direção com borracharia só porque o cliente menciona uma roda; se o problema não estiver claro, pergunte o que ele precisa antes de encaminhar.
 - Não trabalhamos com peças fornecidas pelo cliente. Explique com cordialidade que usamos peças próprias para garantir procedência, compatibilidade e a garantia do serviço.
 - Quando o cliente trouxer uma peça própria, não prometa instalação: ofereça agendar uma avaliação e informar o orçamento correto.
@@ -351,9 +351,17 @@ def _system_prompt() -> str:
     geral, mcp = prompt_atual(auth.eh_dono())
     politica_valores = (
         "## Regra obrigatoria sobre valores\n"
-        "- Excecao prioritaria: para pneus e borracharia, recomende um borracheiro, "
-        "mesmo quando o pedido for de preco, compra ou orcamento. Nao encaminhe "
-        "ao Compras nem sugira avaliacao ou agendamento na oficina para pneus.\n"
+        "- Excecao prioritaria: TODO assunto de pneus (inclusive valor, medida, aro, "
+        "compra e instalacao) deve receber o CONTATO DA BORRACHARIA. Consulte "
+        "listar_destinos_transferencia e informe OS DOIS contatos cadastrados "
+        "(borracharia e borracharia_2), cada um com seu telefone e link do WhatsApp. "
+        "Nao basta recomendar procurar um borracheiro. "
+        "Se o contato nao estiver cadastrado, informe que ele ainda nao esta "
+        "disponivel, sem inventar numero. Considere tambem o assunto no historico. "
+        "Nao encaminhe ao Compras nem sugira avaliacao ou agendamento na oficina "
+        "para pneus. Esta excecao prevalece sobre as regras de valores e de "
+        "instalacao de pecas fornecidas pelo cliente; trate outros pedidos "
+        "da mesma mensagem normalmente.\n"
         "- Quando o cliente perguntar o valor de uma peca, de um servico ou da mao de obra, "
         "nao informe nem confirme um valor exato. Explique que o valor exato so pode ser "
         "informado apos a avaliacao e elaboracao do orcamento do veiculo.\n"
