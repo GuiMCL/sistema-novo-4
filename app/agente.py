@@ -20,6 +20,7 @@ log = logging.getLogger("agente")
 import contextvars
 import re
 import unicodedata
+from uuid import uuid4
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -31,6 +32,8 @@ from pydantic_ai.messages import (
     ModelResponse,
     SystemPromptPart,
     TextPart,
+    ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -149,6 +152,9 @@ PROMPT_GERAL_PADRAO = """Você é o assistente virtual do estabelecimento, atend
 # Regras comerciais obrigatórias. Ficam fora do texto editável do painel para
 # continuarem valendo mesmo quando o dono salva um prompt personalizado.
 POLITICA_EMPRESA_OBRIGATORIA = """## Política da empresa — ReviZê Auto Center
+- Ao encontrar uma data sem vaga, busque imediatamente a próxima data disponível e informe somente o dia livre, perguntando se fica bom para o cliente. Não cite datas ocupadas, não diga que lotou e não peça autorização para verificar a próxima vaga. Se não houver vaga no período consultado, informe isso sem inventar uma data.
+- Só diga que uma reserva foi feita após agendar retornar ok=true. Uma consulta de disponibilidade não cria reserva. Erro ou aviso nunca significa sucesso.
+- Se uma data foi recusada por falta de vaga e o cliente aceitar verificar a próxima data ("pode ser", "sim", "ok"), consulte consultar_horarios_disponiveis SEM data e apresente a próxima vaga para aprovação. Essa resposta não autoriza reservar a data recusada nem uma nova data ainda não apresentada.
 - PNEUS / BORRACHARIA: pedidos de compra, preço, orçamento, troca, montagem, calibragem ou conserto de pneus são assunto de borracheiro, não de peças/compras nem de serviços da oficina. Reconheça também pneu furado, murcho, rasgado, careca, bolha no pneu, remendo, vulcanização, câmara de ar, estepe e medidas como 175/65 R14. Isso vale para texto, áudio transcrito e imagens/legendas. Oriente procurar um borracheiro; não encaminhe ao Compras e não ofereça avaliação, orçamento ou agendamento na oficina para pneus. Não invente nome, telefone ou endereço de borracheiro: informe contato somente se houver um cadastrado nas ferramentas. Exemplo: "Para troca ou conserto de pneus, recomendamos procurar um borracheiro. Esse atendimento não é feito aqui na oficina."
 - Se houver pneus e outro pedido na mesma conversa, encaminhe apenas a parte de pneus ao borracheiro e continue atendendo o outro pedido normalmente. Não confunda problemas de freio, suspensão, rolamento ou direção com borracharia só porque o cliente menciona uma roda; se o problema não estiver claro, pergunte o que ele precisa antes de encaminhar.
 - Não trabalhamos com peças fornecidas pelo cliente. Explique com cordialidade que usamos peças próprias para garantir procedência, compatibilidade e a garantia do serviço.
@@ -439,6 +445,126 @@ def _aparar(msgs: list[ModelMessage]) -> list[ModelMessage]:
 # ---------------------------------------------------------------------------
 
 
+def _oferecer_proxima_vaga(telefone: str, consulta: dict | None = None) -> str:
+    if consulta is None:
+        consulta = tools.consultar_horarios_disponiveis(telefone_solicitante=telefone)
+    dias = consulta.get("dias_disponiveis", [])
+    if dias:
+        data = datetime.fromisoformat(dias[0]["data"]).strftime("%d/%m/%Y")
+        return f"A próxima data com vaga é {data}. Esse dia fica bom para você?"
+    return "Não encontrei vaga nos próximos dias consultados. Qual outra data você prefere que eu verifique?"
+
+
+def _aceitou_buscar_proxima_vaga(mensagem: str, historico: list[ModelMessage]) -> bool:
+    """Aceitar uma busca após lotação não é aceitar a data que foi recusada."""
+    texto = mensagem.strip().lower().strip(".! ")
+    if texto not in {"pode ser", "sim", "ok", "pode", "beleza", "pode verificar"}:
+        return False
+    # Só a consulta mais recente vale: uma oferta posterior de dia livre já
+    # permite que o fluxo normal interprete o aceite dessa data concreta.
+    for msg in reversed(historico):
+        for parte in reversed(msg.parts):
+            if isinstance(parte, TextPart) and re.search(
+                r"A próxima data com vaga é \d{2}/\d{2}/\d{4}", parte.content
+            ):
+                return False
+            if isinstance(parte, ToolReturnPart):
+                if parte.tool_name in {"agendar", "reagendar"}:
+                    return False
+                if parte.tool_name == "consultar_horarios_disponiveis":
+                    dado = parte.content
+                    return (
+                        isinstance(dado, dict)
+                        and dado.get("dia_livre") is False
+                        and not dado.get("dia_ja_reservado")
+                    )
+    return False
+
+
+def _validar_resposta_agendamento(
+    texto: str, telefone: str, novas: list[ModelMessage]
+) -> str:
+    """A mensagem enviada deve refletir o resultado real, inclusive após erro.
+
+    Resultados de escrita têm resposta determinística. Para afirmações sem
+    escrita, conferimos a reserva persistida do próprio contato, sem confiar
+    em datas ou em supostos sucessos narrados pelo modelo.
+    """
+    data_indisponivel = False
+    for msg in reversed(novas):
+        for parte in reversed(msg.parts):
+            if not isinstance(parte, ToolReturnPart):
+                continue
+            dado = parte.content
+            if not isinstance(dado, dict):
+                continue
+            if parte.tool_name == "consultar_horarios_disponiveis":
+                if not dado.get("dia_ja_reservado") and (
+                    dado.get("dia_livre") is False or dado.get("pode_agendar") is False
+                ):
+                    data_indisponivel = True
+                continue
+            if parte.tool_name not in {"agendar", "reagendar", "confirmar_agendamento"}:
+                continue
+            if dado.get("ok") is True and dado.get("agendamento"):
+                ag = db.get_agendamento(dado["agendamento"]["id"])
+                if ag and ag.status in db.STATUS_VIGENTES:
+                    dia = datetime.fromisoformat(ag.inicio).strftime("%d/%m/%Y")
+                    estado = "confirmado" if ag.status == "confirmado" else "reservado"
+                    return f"Seu atendimento está {estado} para {dia}."
+            # Avisos (por exemplo, reserva duplicada) também não são sucesso.
+            motivo = dado.get("erro") or dado.get("aviso")
+            if motivo:
+                if "vagas ocupadas" in motivo.lower() or "indisponível" in motivo.lower():
+                    return _oferecer_proxima_vaga(telefone)
+                if dado.get("agendamentos_existentes"):
+                    return "Você já tem um atendimento reservado. Deseja ajustar essa reserva ou solicitar um novo atendimento?"
+                return "Não foi possível concluir a solicitação. " + motivo
+
+    if data_indisponivel:
+        return _oferecer_proxima_vaga(telefone)
+
+    simples = unicodedata.normalize("NFD", texto.lower())
+    simples = "".join(c for c in simples if unicodedata.category(c) != "Mn")
+    simples = re.sub(r"[*_`]", "", simples)
+    menciona_lotacao = bool(re.search(
+        r"\b(?:lotad[oa]s?|lotou|lotando|sem vagas?)\b|"
+        r"\bnao (?:temos|ha) vagas?\b|\bvagas? (?:estao |esta )?ocupadas?\b",
+        simples,
+    ))
+    if not menciona_lotacao and not re.search(
+        r"\b(?:agendei|reservei|confirmei|marquei)\b|"
+        r"\b(?:esta|estao|ficou|ficaram|foi|foram|segue|continua|deixei)\s+"
+        r"(?:(?:tudo|ja|seu|sua|o|a|atendimento|agendamento|dia|vaga)\s+){0,3}"
+        r"(?:agendad[oa]s?|reservad[oa]s?|confirmad[oa]s?|marcad[oa]s?)\b|"
+        r"\b(?:agendamento|atendimento|dia|vaga|reserva)\s+"
+        r"(?:agendad[oa]|reservad[oa]|confirmad[oa]|marcad[oa])\b|"
+        r"\bficou\s+(?:para|pro|pra)\b",
+        simples,
+    ):
+        return texto
+    agora = tools._agora_local()
+    reservas = [a for a in db.agendamentos_do_telefone(auth.requester(telefone))
+                if db.agendamento_em_vigencia(a, agora)]
+    datas = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", texto)
+    if datas:
+        reservas = [a for a in reservas
+                    if datetime.fromisoformat(a.inicio).strftime("%d/%m/%Y") in datas]
+        reais = {datetime.fromisoformat(a.inicio).strftime("%d/%m/%Y") for a in reservas}
+        if not set(datas).issubset(reais):
+            reservas = []
+    if reservas:
+        return " ".join(
+            f"Seu atendimento está {'confirmado' if a.status == 'confirmado' else 'reservado'} "
+            f"para {datetime.fromisoformat(a.inicio):%d/%m/%Y}."
+            for a in reservas
+        )
+    if menciona_lotacao:
+        return _oferecer_proxima_vaga(telefone)
+    log.warning("Bloqueada confirmação sem reserva persistida para %s", telefone)
+    return "Seu agendamento ainda não foi realizado. " + _oferecer_proxima_vaga(telefone)
+
+
 async def responder(telefone: str, mensagem: str) -> str:
     """Roda o agente p/ uma mensagem do contato e persiste a memória.
 
@@ -448,6 +574,28 @@ async def responder(telefone: str, mensagem: str) -> str:
     confirmacao = _confirmar_lembrete_pendente(mensagem, auth.requester(telefone))
     if confirmacao is not None:
         return confirmacao
+
+    historico = _renovar_system_prompt(_carregar_memoria(telefone))
+    if _aceitou_buscar_proxima_vaga(mensagem, historico):
+        consulta = tools.consultar_horarios_disponiveis(telefone_solicitante=telefone)
+        resposta = _oferecer_proxima_vaga(telefone, consulta)
+        chamada_id = f"busca_{uuid4().hex}"
+        # Grava o resultado da consulta também, para o próximo "pode ser"
+        # aceitar a oferta atual em vez de repetir a busca anterior.
+        historico.extend([
+            ModelRequest(parts=[UserPromptPart(content=mensagem)]),
+            ModelResponse(parts=[ToolCallPart(
+                tool_name="consultar_horarios_disponiveis", args={"data": ""},
+                tool_call_id=chamada_id,
+            )]),
+            ModelRequest(parts=[ToolReturnPart(
+                tool_name="consultar_horarios_disponiveis", content=consulta,
+                tool_call_id=chamada_id,
+            )]),
+            ModelResponse(parts=[TextPart(content=resposta)]),
+        ])
+        db.set_conversa(telefone, ModelMessagesTypeAdapter.dump_json(_aparar(historico)).decode())
+        return resposta
 
     cfg = ia._config("texto")  # IANaoConfigurada se sem chave
     model = OpenAIChatModel(
@@ -460,16 +608,25 @@ async def responder(telefone: str, mensagem: str) -> str:
     agent = Agent(model, tools=tools_do_remetente, retries=2)
     agent.system_prompt(dynamic=True)(_system_prompt)
 
-    historico = _renovar_system_prompt(_carregar_memoria(telefone))
     token_contato = _CONTATO_CTX.set(telefone)
     try:
         result = await agent.run(mensagem, message_history=historico)
     finally:
         _CONTATO_CTX.reset(token_contato)
 
-    msgs = _aparar(list(result.all_messages()))
+    resposta = _validar_resposta_agendamento(
+        limpar_raciocinio(result.output), telefone, list(result.new_messages())
+    )
+    msgs = list(result.all_messages())
+    # A memória precisa conter o que o cliente realmente recebeu, para não
+    # reutilizar a confirmação falsa no próximo turno.
+    for msg in reversed(msgs):
+        if isinstance(msg, ModelResponse) and any(isinstance(p, TextPart) for p in msg.parts):
+            msg.parts = [p for p in msg.parts if not isinstance(p, TextPart)] + [TextPart(content=resposta)]
+            break
+    msgs = _aparar(msgs)
     db.set_conversa(telefone, ModelMessagesTypeAdapter.dump_json(msgs).decode())
-    return limpar_raciocinio(result.output)
+    return resposta
 
 
 def _confirmar_lembrete_pendente(
