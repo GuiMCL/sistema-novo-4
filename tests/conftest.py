@@ -26,13 +26,16 @@ _HORARIOS_INICIAIS = None
 TEL_CLIENTE = "5545999990001"
 JID_CLIENTE = f"{TEL_CLIENTE}@s.whatsapp.net"
 
-# Data futura para testes (amanhã)
-DATA_TESTE_FUTURA = (date.today() + timedelta(days=1)).isoformat()
+# Uma data futura em dia útil: amanhã pode cair no fim de semana/feriado.
+_dia_teste = date.today() + timedelta(days=1)
+while _dia_teste.weekday() >= 5 or db.feriado_nacional(_dia_teste):
+    _dia_teste += timedelta(days=1)
+DATA_TESTE_FUTURA = _dia_teste.isoformat()
 
 
 @pytest.fixture
 def data_futura():
-    """Data de amanhã para testes que precisam de data válida."""
+    """Próximo dia útil para testes que precisam de data válida."""
     return DATA_TESTE_FUTURA
 
 

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import auth, db, notificacoes, waiaconnect
+from . import auth, db, notificacoes, waiaconnect, servicos_rapidos
 from .phone import mesmo_numero, normalizar
 
 log = logging.getLogger("tools")
@@ -115,6 +115,48 @@ def _erro(msg: str, tool: str, **ctx) -> dict:
 
 
 @mcp.tool()
+def consultar_expediente_servico_rapido(data: str = "") -> dict:
+    """Consulta expediente para serviços por ordem de chegada, sem consultar vagas.
+
+    Sem data consulta hoje. Com data use YYYY-MM-DD. aberto_agora só vale
+    para hoje e respeita intervalo de almoço, fechamento, sábado e feriados.
+    Se aberto_agora=true, confirme que o cliente pode levar o veículo.
+    """
+    agora = _agora_local()
+    try:
+        dia = date.fromisoformat(data) if data else agora.date()
+    except ValueError:
+        return {"erro": "Data inválida. Use YYYY-MM-DD."}
+    horarios = db.horarios_do_dia(dia.weekday())
+    fechado = (
+        dia.weekday() == db.DIA_FECHADO_SABADO or bool(db.feriado_nacional(dia))
+        or db.dia_bloqueado(dia) or not horarios
+    )
+    relogio = agora.strftime("%H:%M")
+    return {
+        "modalidade": "ordem_de_chegada",
+        "necessita_agendamento": False,
+        "data": dia.isoformat(),
+        "fechado": fechado,
+        "aberto_agora": not fechado and dia == agora.date() and any(
+            h.inicio <= relogio < h.fim for h in horarios
+        ),
+        "encerrado_hoje": not fechado and dia == agora.date() and relogio >= max(h.fim for h in horarios),
+        "expediente": [] if fechado else [{"inicio": h.inicio, "fim": h.fim} for h in horarios],
+        "orientacao": "Atendimento por ordem de chegada, sem reserva de vaga. Pode levar o veículo dentro do expediente.",
+    }
+
+
+def _orientacao_servico_rapido(nome: str, data: str = "") -> dict | None:
+    if not servicos_rapidos.somente_rapidos(nome):
+        return None
+    return {
+        **consultar_expediente_servico_rapido(data),
+        "servicos": servicos_rapidos.identificar(nome),
+    }
+
+
+@mcp.tool()
 def listar_servicos() -> list[dict]:
     """Lista os serviços disponíveis com descrição, valor e duração."""
     return [db.como_dict(s) for s in db.listar_servicos_ativos()]
@@ -157,6 +199,10 @@ def consultar_horarios_disponiveis(
         servico = db.get_servico(servico_id)
         if not servico:
             return {"erro": "Serviço não encontrado."}
+
+    rapido = _orientacao_servico_rapido(servico.nome, data) if servico else None
+    if rapido:
+        return rapido
 
     vagas = db.listar_vagas()
     total_vagas = len(vagas) or 1
@@ -407,6 +453,11 @@ def agendar(
     if servico_id is not None and not servico:
         return _erro("Serviço não encontrado.", "agendar", servico_id=servico_id,
                      catalogo=[s.id for s in db.listar_servicos_ativos()])
+    rapido = _orientacao_servico_rapido(" ".join([
+        servico.nome if servico else "", servico_nome, observacoes,
+    ]), data)
+    if rapido:
+        return rapido
     try:
         dia = date.fromisoformat(data)
     except ValueError:

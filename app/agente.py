@@ -39,7 +39,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from . import auth, db, ia, tools
+from . import auth, db, ia, tools, servicos_rapidos
 
 # Janela de memória (nº de mensagens do modelo) — paridade com o n8n (50).
 JANELA_MEMORIA = 50
@@ -152,6 +152,7 @@ PROMPT_GERAL_PADRAO = """Você é o assistente virtual do estabelecimento, atend
 # Regras comerciais obrigatórias. Ficam fora do texto editável do painel para
 # continuarem valendo mesmo quando o dono salva um prompt personalizado.
 POLITICA_EMPRESA_OBRIGATORIA = """## Política da empresa — ReviZê Auto Center
+- SERVIÇOS RÁPIDOS: troca de óleo/filtros, alinhamento, balanceamento de rodas e troca de pastilhas de freio são atendidos por ordem de chegada, sem agendamento. Perguntas sobre valor, horário de funcionamento ou atendimento hoje NÃO mudam esse regime. Não consulte vagas da agenda, não ofereça outra data e não peça nome/placa para reservar. Consulte consultar_expediente_servico_rapido para verificar o expediente real: se estiver aberto, confirme diretamente que o cliente pode levar o veículo, por ordem de chegada. Se estiver no intervalo ou fora do expediente, informe os períodos de funcionamento sem reservar dia. Não prometa ausência de fila ou prazo de conclusão. O valor exato depende da avaliação e orçamento no local, sem oferecer agendamento para isso. Preserve o serviço mencionado no histórico em respostas curtas ("sim", "qual valor?", "conseguem fazer hoje?"). Outros serviços só seguem essa modalidade quando houver regra explícita; não deduza pela duração. Se houver outro serviço na mesma mensagem, trate cada pedido conforme sua modalidade. Pneus continuam sendo direcionados aos dois contatos da borracharia.
 - Ao encontrar uma data sem vaga, busque imediatamente a próxima data disponível e informe somente o dia livre, perguntando se fica bom para o cliente. Não cite datas ocupadas, não diga que lotou e não peça autorização para verificar a próxima vaga. Se não houver vaga no período consultado, informe isso sem inventar uma data.
 - Só diga que uma reserva foi feita após agendar retornar ok=true. Uma consulta de disponibilidade não cria reserva. Erro ou aviso nunca significa sucesso.
 - Se uma data foi recusada por falta de vaga e o cliente aceitar verificar a próxima data ("pode ser", "sim", "ok"), consulte consultar_horarios_disponiveis SEM data e apresente a próxima vaga para aprovação. Essa resposta não autoriza reservar a data recusada nem uma nova data ainda não apresentada.
@@ -172,6 +173,7 @@ POLITICA_EMPRESA_OBRIGATORIA = """## Política da empresa — ReviZê Auto Cente
 # cliente no próprio número, dono em qualquer) ficam para todos.
 _TOOLS_CLIENTE = [
     tools.listar_servicos,
+    tools.consultar_expediente_servico_rapido,
     tools.consultar_horarios_disponiveis,
     tools.listar_vagas,
     tools.agendar,
@@ -365,7 +367,10 @@ def _system_prompt() -> str:
         "- Quando o cliente perguntar o valor de uma peca, de um servico ou da mao de obra, "
         "nao informe nem confirme um valor exato. Explique que o valor exato so pode ser "
         "informado apos a avaliacao e elaboracao do orcamento do veiculo.\n"
-        "- Em seguida, sugira agendar o veiculo para avaliar o servico ou problema que o "
+        "- Para alinhamento e outros servicos explicitamente atendidos por ordem de "
+        "chegada, a avaliacao ocorre nesse atendimento, sem agendar, consultar vagas "
+        "ou oferecer datas. Perguntar valor ou se pode vir hoje nao muda a modalidade.\n"
+        "- Apenas para servicos que exigem agendamento, sugira agendar o veiculo para avaliar o servico ou problema que o "
         "cliente relatou anteriormente.\n"
         "- Essa regra prevalece sobre qualquer valor exibido no catalogo de servicos. "
         "Nao use valores do catalogo como preco final ou estimativa para o cliente."
@@ -498,6 +503,18 @@ def _validar_resposta_agendamento(
     escrita, conferimos a reserva persistida do próprio contato, sem confiar
     em datas ou em supostos sucessos narrados pelo modelo.
     """
+    retornos = [p for m in novas for p in m.parts
+                if isinstance(p, ToolReturnPart) and isinstance(p.content, dict)]
+    rapidos = [p.content for p in retornos
+               if p.content.get("modalidade") == "ordem_de_chegada" and p.content.get("servicos")]
+    outra_agenda = any(
+        p.tool_name in {"consultar_horarios_disponiveis", "agendar", "reagendar", "confirmar_agendamento"}
+        and p.content.get("modalidade") != "ordem_de_chegada"
+        for p in retornos
+    )
+    if rapidos and not outra_agenda:
+        return _resposta_servico_rapido("", rapidos[-1]["servicos"], consulta=rapidos[-1])
+
     data_indisponivel = False
     for msg in reversed(novas):
         for parte in reversed(msg.parts):
@@ -519,7 +536,12 @@ def _validar_resposta_agendamento(
                 if ag and ag.status in db.STATUS_VIGENTES:
                     dia = datetime.fromisoformat(ag.inicio).strftime("%d/%m/%Y")
                     estado = "confirmado" if ag.status == "confirmado" else "reservado"
-                    return f"Seu atendimento está {estado} para {dia}."
+                    resposta = f"Seu atendimento está {estado} para {dia}."
+                    if rapidos:
+                        resposta += "\n" + _resposta_servico_rapido(
+                            "", rapidos[-1]["servicos"], consulta=rapidos[-1],
+                        ).replace("\n", " ")
+                    return resposta
             # Avisos (por exemplo, reserva duplicada) também não são sucesso.
             motivo = dado.get("erro") or dado.get("aviso")
             if motivo:
@@ -573,6 +595,83 @@ def _validar_resposta_agendamento(
     return "Seu agendamento ainda não foi realizado. " + _oferecer_proxima_vaga(telefone)
 
 
+def _contexto_servico_rapido(mensagem: str, historico: list[ModelMessage]) -> list[str]:
+    """Resolve continuações pelo último pedido do cliente, nunca pela fala da IA.
+
+    Uma mudança de serviço ou pedido misto sai deste fluxo. A classificação
+    segue as regras comerciais, nunca a duração do catálogo.
+    """
+    anteriores = [
+        p.content for m in historico if isinstance(m, ModelRequest)
+        for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)
+    ]
+    continuacao = re.compile(
+        r"(?:sim|ok|okay|pode ser|pode|beleza|certo|obrigad[oa]|bom dia|boa tarde|boa noite|"
+        r"(?:e )?(?:qual|quanto|o|e o|qual o|qual e o) (?:valor|preco|custa|horario)|"
+        r"(?:quanto custa|qual o valor do servico)|"
+        r"(?:(?:voces )?(?:conseguem|podem|da para|da pra|posso|pode) )?"
+        r"(?:(?:fazer|levar|ir|vir|passar)(?: o carro| o veiculo| ai)? )?"
+        r"(?:hoje|amanha|agora)|"
+        r"(?:precisa|preciso) (?:de )?agendar|sem agendamento|por ordem de chegada|"
+        r"(?:posso|pode) (?:levar|ir|passar)(?: o carro| o veiculo| ai)?)"
+    )
+    for texto in reversed([*anteriores, mensagem]):
+        assunto = servicos_rapidos.normalizar(texto)
+        if servicos_rapidos.identificar(assunto):
+            if not servicos_rapidos.somente_rapidos(assunto):
+                return []
+            for servico in db.listar_servicos_ativos():
+                nome = servicos_rapidos.normalizar(servico.nome)
+                if nome and not servicos_rapidos.somente_rapidos(nome) and nome in assunto:
+                    return []
+            return servicos_rapidos.identificar(assunto)
+        trechos = [t for t in re.split(r"[\n?!]+", texto) if t.strip()]
+        if not trechos or not all(continuacao.fullmatch(servicos_rapidos.normalizar(t)) for t in trechos):
+            return []
+    return []
+
+
+def _resposta_servico_rapido(
+    mensagem: str, servicos: list[str], historico: list[ModelMessage] | None = None,
+    consulta: dict | None = None,
+) -> str:
+    """Expediente real, sem converter fila de serviço rápido em vaga da agenda."""
+    agora = tools._agora_local()
+    dia = agora.date()
+    anteriores = [p.content for m in (historico or []) if isinstance(m, ModelRequest)
+                  for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
+    for texto in reversed([*anteriores, mensagem]):
+        assunto = servicos_rapidos.normalizar(texto)
+        if re.search(r"\bamanha\b", assunto):
+            dia += timedelta(days=1)
+            break
+        if re.search(r"\b(?:hoje|agora)\b", assunto) or servicos_rapidos.identificar(assunto):
+            break
+    if consulta is None:
+        consulta = tools.consultar_expediente_servico_rapido(dia.isoformat())
+    else:
+        dia = datetime.fromisoformat(consulta["data"]).date()
+    quando = "de hoje" if dia == agora.date() else (
+        "de amanhã" if dia == agora.date() + timedelta(days=1) else f"de {dia:%d/%m/%Y}"
+    )
+    servico = ", ".join(servicos).capitalize()
+    partes = [f"{servico}: atendimento por ordem de chegada, sem necessidade de agendamento."]
+    if consulta["fechado"]:
+        partes.append("Não há expediente nesse dia.")
+    elif consulta["encerrado_hoje"]:
+        partes.append("O expediente de hoje já encerrou.")
+    else:
+        expediente = " e ".join(f"das {h['inicio']} às {h['fim']}" for h in consulta["expediente"])
+        if consulta["aberto_agora"]:
+            partes.append(f"Pode levar o veículo, sim! Estamos dentro do expediente. Atendemos hoje {expediente}.")
+        else:
+            partes.append(f"Pode levar o veículo dentro do expediente {quando}: {expediente}.")
+    # A dúvida sobre preço pode vir no turno anterior; manter a informação
+    # evita que um simples 'sim' reabra o fluxo de avaliação com agendamento.
+    partes.append("O valor exato é informado após a avaliação e elaboração do orçamento no local.")
+    return "\n".join(partes)
+
+
 async def responder(telefone: str, mensagem: str) -> str:
     """Roda o agente p/ uma mensagem do contato e persiste a memória.
 
@@ -584,6 +683,16 @@ async def responder(telefone: str, mensagem: str) -> str:
         return confirmacao
 
     historico = _renovar_system_prompt(_carregar_memoria(telefone))
+    rapidos = _contexto_servico_rapido(mensagem, historico)
+    if rapidos:
+        resposta = _resposta_servico_rapido(mensagem, rapidos, historico)
+        historico.extend([
+            ModelRequest(parts=[UserPromptPart(content=mensagem)]),
+            ModelResponse(parts=[TextPart(content=resposta)]),
+        ])
+        db.set_conversa(telefone, ModelMessagesTypeAdapter.dump_json(_aparar(historico)).decode())
+        return resposta
+
     if _aceitou_buscar_proxima_vaga(mensagem, historico):
         consulta = tools.consultar_horarios_disponiveis(telefone_solicitante=telefone)
         resposta = _oferecer_proxima_vaga(telefone, consulta)
